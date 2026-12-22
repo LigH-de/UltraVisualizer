@@ -354,16 +354,12 @@ class UltraVisualizerMT : public GenericVideoFilter
 		if (line_thickness <= 0.0f)
 			return;
 
-		auto plot = [&](int x, int y, float alpha_factor, float t) {
+		auto plot_rgb = [&](int x, int y, float alpha_factor, BYTE r, BYTE g, BYTE b) {
 			if (x >= 0 && x < width && y >= 0 && y < height && alpha_factor > 0.0f)
 			{
 				PixelRGBA& dest = internal_buffer[static_cast<size_t>(y) * width + x];
 				BYTE target_a = static_cast<BYTE>(clamp(a * alpha_factor, 0.0f, 255.0f));
-				BYTE r = static_cast<BYTE>(clamp(r0 + (r1 - r0) * t + 0.5f, 0.0f, 255.0f));
-				BYTE g = static_cast<BYTE>(clamp(g0 + (g1 - g0) * t + 0.5f, 0.0f, 255.0f));
-				BYTE b = static_cast<BYTE>(clamp(b0 + (b1 - b0) * t + 0.5f, 0.0f, 255.0f));
 
-				// Blending using maximum for each channel separately
 				dest.r = (std::max)(dest.r, r);
 				dest.g = (std::max)(dest.g, g);
 				dest.b = (std::max)(dest.b, b);
@@ -371,9 +367,34 @@ class UltraVisualizerMT : public GenericVideoFilter
 			}
 		};
 
+		auto plot = [&](int x, int y, float alpha_factor, float t) {
+			BYTE r = static_cast<BYTE>(clamp(r0 + (r1 - r0) * t + 0.5f, 0.0f, 255.0f));
+			BYTE g = static_cast<BYTE>(clamp(g0 + (g1 - g0) * t + 0.5f, 0.0f, 255.0f));
+			BYTE b = static_cast<BYTE>(clamp(b0 + (b1 - b0) * t + 0.5f, 0.0f, 255.0f));
+			plot_rgb(x, y, alpha_factor, r, g, b);
+		};
+
 		auto ipart = [](float x) -> int { return static_cast<int>(std::floor(x)); };
 		auto fpart = [](float x) -> float { return x - std::floor(x); };
 		auto rfpart = [&](float x) -> float { return 1.0f - fpart(x); };
+
+		auto draw_cap = [&](float cx, float cy, BYTE r, BYTE g, BYTE b) {
+			float rad = 0.5f * line_thickness;
+			if (rad <= 0.65f) return;
+			int min_x = ipart(cx - rad - 1.0f), max_x = ipart(cx + rad + 1.0f);
+			int min_y = ipart(cy - rad - 1.0f), max_y = ipart(cy + rad + 1.0f);
+			for (int py = min_y; py <= max_y; ++py) {
+				for (int px = min_x; px <= max_x; ++px) {
+					float d = std::hypot(px - cx, py - cy);
+					float cov = clamp(rad + 0.5f - d, 0.0f, 1.0f);
+					if (cov > 0.0f) {
+						plot_rgb(px, py, cov * 0.5f, r, g, b);
+					}
+				}
+			}
+		};
+		draw_cap(x0, y0, r0, g0, b0);
+		draw_cap(x1, y1, r1, g1, b1);
 
 		bool steep = std::abs(y1 - y0) > std::abs(x1 - x0);
 		if (steep)
@@ -438,18 +459,16 @@ class UltraVisualizerMT : public GenericVideoFilter
 		// Handle first endpoint
 		float xend = std::round(x0);
 		float yend = y0 + gradient * (xend - x0);
-		float xgap = rfpart(x0 + 0.5f);
 		int xpxl1 = static_cast<int>(xend);
-		draw_slice(xpxl1, yend, xgap, 0.0f);
+		draw_slice(xpxl1, yend, 1.0f, 0.0f);
 
 		float intery = yend + gradient; // First y-intersection for the main loop
 
 		// Handle second endpoint
 		xend = std::round(x1);
 		yend = y1 + gradient * (xend - x1);
-		xgap = fpart(x1 + 0.5f);
 		int xpxl2 = static_cast<int>(xend);
-		draw_slice(xpxl2, yend, xgap, 1.0f);
+		draw_slice(xpxl2, yend, 1.0f, 1.0f);
 
 		// Main loop with linear color interpolation
 		float span = static_cast<float>(xpxl2 - xpxl1);
@@ -513,8 +532,7 @@ class UltraVisualizerMT : public GenericVideoFilter
 			float norm_y = std::sqrt(progress);
 			float y_pos = norm_y * (height - 1);
 
-			// Maximum displacement is 1/2 of the total width
-			float max_amplitude = (width / 4.0f);
+			float max_amplitude = (width / 3.0f);
 			float amp_l = clamp(std::sqrt(std::sqrt(fft_left[i])) * max_amplitude, 0.0f, max_amplitude);
 			float amp_r = clamp(std::sqrt(std::sqrt(fft_right[i])) * max_amplitude, 0.0f, max_amplitude);
 
@@ -556,6 +574,7 @@ class UltraVisualizerMT : public GenericVideoFilter
 
 		float cx = width / 2.0f;
 		float cy = height / 2.0f;
+		float HalfPiRec = 2.0f / (float)M_PI; // Reciprocal of half pi for scaling sine values to [-1, 1]
 		float max_r = (std::min)(cx, cy) * 0.9f; // Scaling radius for the center
 
 		for (int i = 0; i < num_samples; i += step)
@@ -564,9 +583,9 @@ class UltraVisualizerMT : public GenericVideoFilter
 			float R = right_chan[i];
 
 			// Horizontal position: Sine of the difference (R - L)
-			float px = cx + sin(R - L) * cx * 0.6f;
+			float px = cx + sin((R - L) * HalfPiRec) * cx * 0.6f;
 			// Vertical position: Sine of the sum (L + R)
-			float py = cy + sin(L + R) * cy * 0.8f;
+			float py = cy + sin((L + R) * HalfPiRec) * cy * 0.9f;
 			phase_x_pts.push_back(px);
 			phase_y_pts.push_back(py);
 		}
@@ -582,7 +601,7 @@ class UltraVisualizerMT : public GenericVideoFilter
 				r = static_cast<BYTE>(clamp(dist_y * 255.0f, 0.0f, 255.0f));
 				g = static_cast<BYTE>(clamp(std::sqrt((std::max)(0.0f, 1.0f - dist_center)) * 255.0f, 0.0f, 255.0f));
 				b = static_cast<BYTE>(clamp(dist_x * 255.0f, 0.0f, 255.0f));
-			};
+				};
 
 			BYTE r0, g0, b0, r1, g1, b1;
 			get_phase_color(s_p_x[0], s_p_y[0], r0, g0, b0);
@@ -651,7 +670,7 @@ class UltraVisualizerMT : public GenericVideoFilter
 					int l1 = clamp(x - 1, 0, width - 1), l2 = clamp(x - 2, 0, width - 1);
 					int r1 = clamp(x + 1, 0, width - 1), r2 = clamp(x + 2, 0, width - 1);
 					blend(up1[l1], up1[r1], dn1[l1], dn1[r1], up2[x], dn2[x], row[l2], row[r2], out[x]);
-				};
+					};
 
 				int inner_end = width - 2;
 				for (int x = 0; x < (std::min)(2, width); ++x)
